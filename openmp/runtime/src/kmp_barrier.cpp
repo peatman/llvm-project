@@ -2308,6 +2308,7 @@ void __kmp_join_barrier(int gtid) {
     if (!KMP_MASTER_TID(ds_tid))
       this_thr->th.ompt_thread_info.task_data = *OMPT_CUR_TASK_DATA(this_thr);
 #endif
+    this_thr->th.ompt_thread_info.implicit_barrier_complete = 0;
     this_thr->th.ompt_thread_info.state = ompt_state;
   }
 #endif
@@ -2384,6 +2385,32 @@ void __kmp_join_barrier(int gtid) {
     if (__kmp_tasking_mode != tskm_immediate_exec) {
       __kmp_task_team_wait(this_thr, team USE_ITT_BUILD_ARG(itt_sync_obj));
     }
+#if OMPT_SUPPORT
+    // All threads have arrived and all tasks are complete, so the implicit
+    // barrier is over for the workers. Tell them, so that they can dispatch the
+    // end events now and not when they are released from the fork barrier. A
+    // worker that has gone to sleep is woken up for this, but only if a tool
+    // is listening (same approach as for KMP_STATS_ENABLED below).
+    if (ompt_enabled.enabled) {
+      bool wake = ompt_enabled.ompt_callback_sync_region_wait ||
+                  ompt_enabled.ompt_callback_sync_region ||
+                  ompt_enabled.ompt_callback_implicit_task;
+      for (int i = 1; i < team->t.t_nproc; ++i) {
+        kmp_info_t *team_thread = team->t.t_threads[i];
+        // Set the flag with the suspend mutex of the worker held. A worker that
+        // is about to sleep checks the flag with the same mutex held (see
+        // __kmp_suspend_template), so either it sees the flag and does not
+        // sleep, or it is already sleeping and is woken up below.
+        __kmp_suspend_initialize_thread(team_thread);
+        __kmp_lock_suspend_mx(team_thread);
+        team_thread->th.ompt_thread_info.implicit_barrier_complete = 1;
+        __kmp_unlock_suspend_mx(team_thread);
+        if (wake && __kmp_dflt_blocktime != KMP_MAX_BLOCKTIME &&
+            team_thread->th.th_sleep_loc != NULL)
+          __kmp_null_resume_wrapper(team_thread);
+      }
+    }
+#endif
     if (__kmp_display_affinity) {
       KMP_CHECK_UPDATE(team->t.t_display_affinity, 0);
     }

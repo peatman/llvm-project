@@ -1519,7 +1519,8 @@ static inline void __kmp_suspend_template(int th_gtid, C *flag) {
                " was %x\n",
                th_gtid, flag->get(), flag->load(), old_spin));
 
-  if (flag->done_check_val(old_spin) || flag->done_check()) {
+  if (flag->done_check_val(old_spin) || flag->done_check() ||
+      __kmp_ompt_barrier_complete(th)) {
     flag->unset_sleeping();
     TCW_PTR(th->th.th_sleep_loc, NULL);
     th->th.th_sleep_loc_type = flag_unset;

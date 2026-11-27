@@ -87,6 +87,12 @@ typedef struct {
   int ompt_task_yielded;
   int parallel_flags; // information for the last parallel region invoked
   void *idle_frame;
+  /* Worker threads only: set by the primary thread at the end of the join
+     barrier (all threads arrived, all tasks done). Lets a worker that waits in
+     the fork barrier report the end of the implicit barrier right away instead
+     of at the next fork. Cleared by the worker when it arrives at the join
+     barrier. */
+  volatile int implicit_barrier_complete;
 } ompt_thread_info_t;
 
 extern ompt_callbacks_internal_t ompt_callbacks;

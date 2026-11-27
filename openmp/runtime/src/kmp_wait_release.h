@@ -326,6 +326,7 @@ static void __ompt_implicit_task_end(kmp_info_t *this_thr,
   int ds_tid = this_thr->th.th_info.ds.ds_tid;
   if (ompt_state == ompt_state_wait_barrier_implicit_parallel ||
       ompt_state == ompt_state_wait_barrier_teams) {
+    this_thr->th.ompt_thread_info.implicit_barrier_complete = 0;
     this_thr->th.ompt_thread_info.state = ompt_state_overhead;
 #if OMPT_OPTIONAL
     void *codeptr = NULL;
@@ -357,6 +358,26 @@ static void __ompt_implicit_task_end(kmp_info_t *this_thr,
   }
 }
 #endif
+
+// True if the primary thread has finished the join barrier of the team of this
+// worker, but the worker has not reported the end of its implicit barrier yet.
+// A worker must not go to sleep in this case: nobody would wake it up.
+// The primary thread only waits until all workers have arrived at the join
+// barrier, not until they are waiting in the fork barrier. A worker that has
+// just arrived may still be on its way to __kmp_suspend_template() when the
+// primary thread sets the flag and looks for sleeping workers (see
+// __kmp_join_barrier); it is not seen as sleeping yet and is not woken up.
+// Called with the suspend mutex of the thread held.
+static inline bool __kmp_ompt_barrier_complete(kmp_info_t *th) {
+#if OMPT_SUPPORT
+  if (ompt_enabled.enabled && th->th.ompt_thread_info.implicit_barrier_complete) {
+    ompt_state_t s = th->th.ompt_thread_info.state;
+    return s == ompt_state_wait_barrier_implicit_parallel ||
+           s == ompt_state_wait_barrier_teams;
+  }
+#endif
+  return false;
+}
 
 /* Spin wait loop that first does pause/yield, then sleep. A thread that calls
    __kmp_wait_*  must make certain that another thread calls __kmp_release
@@ -528,6 +549,18 @@ final_spin=FALSE)
 
   // Main wait spin loop
   while (flag->notdone_check()) {
+#if OMPT_SUPPORT
+    // The primary thread has completed the join barrier of the team (all
+    // threads arrived, all tasks done): end the implicit barrier of this worker
+    // now, the rest of the wait is idle time.
+    if (final_spin && ompt_enabled.enabled &&
+        this_thr->th.ompt_thread_info.implicit_barrier_complete) {
+      this_thr->th.ompt_thread_info.implicit_barrier_complete = 0;
+      if (!KMP_MASTER_TID(this_thr->th.th_info.ds.ds_tid))
+        __ompt_implicit_task_end(this_thr, this_thr->th.ompt_thread_info.state,
+                                 tId);
+    }
+#endif
     kmp_task_team_t *task_team = NULL;
     if (__kmp_tasking_mode != tskm_immediate_exec) {
       task_team = this_thr->th.th_task_team;
@@ -727,7 +760,7 @@ static inline void __kmp_mwait_template(int th_gtid, C *flag) {
   volatile void *spin = flag->get();
   void *cacheline = (void *)(kmp_uintptr_t(spin) & ~(CACHE_LINE - 1));
 
-  if (!flag->done_check()) {
+  if (!flag->done_check() && !__kmp_ompt_barrier_complete(th)) {
     // Mark thread as no longer active
     th->th.th_active = FALSE;
     if (th->th.th_active_in_pool) {
